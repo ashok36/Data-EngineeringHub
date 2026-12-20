@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Data Engineering Hub</title>
+<meta name="claude:search" content="A read-only documentation-style notes site for data engineering with course tabs, a left sidebar, breadcrumbs and a right-hand table of contents that follows scrolling. Interactive pieces include a clickable pipeline diagram, code tabs, copy buttons, reveal-answer boxes, quizzes and read-progress tracking. Covers SQL, Snowflake and Azure Data Factory. Similar to MkDocs Material or TruLens docs.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bitter:wght@500;700&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header>
+ <div class="r1">
+  <button class="hb" id="mb" aria-label="Open contents">☰</button>
+  <a class="brand" href="#home">❄️ Data Engineering Hub</a>
+  <div class="sp"></div>
+  <div class="dd"><input id="q" type="search" placeholder="Search notes…" aria-label="Search notes" autocomplete="off"><div class="menu" id="res"></div></div>
+  <button class="hb" id="th" aria-label="Toggle dark mode">◐</button>
+ </div>
+ <div class="tabs0" id="tabs"></div>
+</header>
+<div class="wrap"><nav id="side" aria-label="Contents"></nav><main><article id="art"></article></main><aside id="toc" aria-label="On this page"></aside></div>
+
+<!-- To add a new technology: create content/yourname.js and add one script line below (before assets/app.js). The sidebar order follows this order. -->
+<script src="assets/helpers.js"></script>
+<script src="content/courses.js"></script>
+<script src="content/sql.js"></script>
+<script src="content/snowflake-core.js"></script>
+<script src="content/snowflake-cortex.js"></script>
+<script src="content/snowflake-projects.js"></script>
+<script src="content/snowflake-interview.js"></script>
+<script src="content/adf.js"></script>
+<script src="content/practice.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
