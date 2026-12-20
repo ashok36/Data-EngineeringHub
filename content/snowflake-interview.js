@@ -7,19 +7,20 @@
      then replace the text. Also add a link to it on the "Normal Interview Questions" page.
    - Do not use backticks inside your text. Code goes inside code(`...`) and needs no escaping. */
 
-/* Small drawing helper for the pruning picture (uses svg() from helpers.js). 'all' lights every square. */
-function partitionGrid(hit){
-  var o='', c=10, s=26, g=6;
-  for (var i=0;i<40;i++){
-    var on = hit==='all' || hit.indexOf(i)>-1;
-    o += '<rect class="bx'+(on?' hl':'')+'" x="'+((i%c)*(s+g))+'" y="'+(Math.floor(i/c)*(s+g))+'" width="'+s+'" height="'+s+'" rx="4"/>';
+/* Small drawing helper for section 3 (pure HTML bars, no extra files needed).
+   pruneBars(false) = all bars orange (everything scanned); pruneBars(true) = only 2 green bars scanned. */
+function pruneBars(good){
+  var o='<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px">';
+  for (var i=0;i<20;i++){
+    var c = good ? (i<2 ? '#1ea04f' : 'var(--line)') : '#dd7a5c';
+    o += '<div style="height:14px;border-radius:4px;background:'+c+'"></div>';
   }
-  return svg(c*(s+g)-g, 4*(s+g)-g, o);
+  return o+'</div>';
 }
 
 HUB.section("snowflake", {ic:"❓", name:"Interview Questions", pages:[
 
-  /* ---------- PAGE: Basic Interview Questions (index + quick questions) ---------- */
+  /* ---------- PAGE: Normal Interview Questions (index + quick questions) ---------- */
   {id:"iq-normal", t:"Normal Interview Questions", h:`
     <p>Definitions and concepts you are expected to explain.</p>
 
@@ -45,39 +46,43 @@ HUB.section("snowflake", {ic:"❓", name:"Interview Questions", pages:[
     <p><b>Q1.</b> A Snowflake query is running very slowly. How do you troubleshoot it?</p>
 
     <h2 class="s">1. Understand the problem</h2>
-    <p>Suppose you have a customer table with 100 million records.</p>
+    <p>Suppose you have a CUSTOMER table containing 100 million records.</p>
     ${code(`
 SELECT *
 FROM CUSTOMER
 WHERE CUSTOMER_CITY = 'Hyderabad';
     `)}
-    <p>The query takes several minutes. The interviewer asks: <b>How will you troubleshoot it?</b></p>
-    ${note('Your first answer should be: <i>"I will not immediately increase the warehouse size. First, I will analyze the Query Profile to identify the actual bottleneck."</i>')}
+    <p>The query takes several minutes to execute. The interviewer asks: <b>How will you troubleshoot it?</b></p>
+    ${note('Your first response should be: <i>"I will first analyze the Snowflake Query Profile to identify the actual bottleneck instead of immediately increasing the warehouse size."</i>')}
 
     <h2 class="s">2. Understand Query Profile</h2>
-    <p>Query Profile helps identify where the query is spending time and resources.</p>
+    <!-- To add your Query Profile screenshot: upload it to the repository folder assets/images/ (for example query-profile.png), then put this line here:
+         <img src="assets/images/query-profile.png" alt="Query Profile" style="max-width:100%;border-radius:8px"> -->
     <table>
-      <tr><th>Metric</th><th>What it means</th><th>What to check</th></tr>
-      <tr><td>Bytes scanned</td><td>Amount of data read</td><td>Is excessive data being scanned?</td></tr>
-      <tr><td>Partitions scanned</td><td>Micro-partitions accessed</td><td>Are too many partitions scanned?</td></tr>
-      <tr><td>Partitions pruned</td><td>Partitions skipped</td><td>Is pruning effective?</td></tr>
-      <tr><td>Join operations</td><td>How tables are joined</td><td>Is the join causing an explosion in records?</td></tr>
-      <tr><td>Data movement</td><td>Data exchanged between processing nodes</td><td>Is there expensive redistribution?</td></tr>
-      <tr><td>Spilling</td><td>Data moved from memory to storage</td><td>Is the warehouse under-sized for the workload?</td></tr>
-      <tr><td>Expensive operations</td><td>Costly scans, joins, sorts, aggregations</td><td>Which operation dominates execution time?</td></tr>
+      <tr><th>Metric</th><th>What it means</th><th>What to investigate</th></tr>
+      <tr><td>Bytes scanned</td><td>Amount of data read</td><td>Excessive scanning</td></tr>
+      <tr><td>Partitions scanned</td><td>Partitions accessed</td><td>Too many partitions</td></tr>
+      <tr><td>Partitions pruned</td><td>Partitions skipped</td><td>Pruning effectiveness</td></tr>
+      <tr><td>Join operations</td><td>Tables being joined</td><td>Row explosion</td></tr>
+      <tr><td>Data movement</td><td>Data exchanged between processing nodes</td><td>Expensive redistribution</td></tr>
+      <tr><td>Spilling</td><td>Data moved to storage</td><td>Memory pressure</td></tr>
+      <tr><td>Expensive operations</td><td>Costly execution steps</td><td>Main bottleneck</td></tr>
     </table>
 
     <h2 class="s">3. Understand micro-partition pruning</h2>
-    <p>Imagine a table has 1,000 micro-partitions. You need only 10 partitions for your query. The goal is to reduce unnecessary data scanning.</p>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-      <div><p><b>Without effective pruning</b></p>${partitionGrid('all')}<p>Many partitions need to be scanned.</p></div>
-      <div><p><b>With effective pruning</b></p>${partitionGrid([7,22])}<p>Only relevant partitions are accessed.</p></div>
+    <p>Snowflake automatically divides table data into micro-partitions.</p>
+    <div style="border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:var(--panel)">
+      <p style="margin:0 0 8px"><b>Without effective pruning</b></p>
+      ${pruneBars(false)}
+      <p style="margin:6px 0 18px"><small>Many partitions need to be scanned.</small></p>
+      <p style="margin:0 0 8px"><b>With effective pruning</b></p>
+      ${pruneBars(true)}
+      <p style="margin:6px 0 0"><small>Only relevant partitions are scanned. Illustration, not actual partition counts.</small></p>
     </div>
-    <p><small>Illustration, not to scale. Filled squares are the partitions the query has to read.</small></p>
 
-    <h2 class="s">4. Practical SQL example</h2>
+    <h2 class="s">4. Practical SQL</h2>
     ${tabset({
-      '1. Find the query': '<p>First, identify the query ID:</p>' + code(`
+      '1. Check query performance': '<p>Check recent query performance:</p>' + code(`
 SELECT
     QUERY_ID,
     QUERY_TEXT,
@@ -90,44 +95,40 @@ WHERE QUERY_TYPE = 'SELECT'
 ORDER BY START_TIME DESC
 LIMIT 10;
       `),
-      '2. Check clustering': '<p>Then examine the clustering information:</p>' + code(`
+      '2. Check clustering': '<p>Check clustering information:</p>' + code(`
 SELECT SYSTEM$CLUSTERING_INFORMATION(
     'MY_DATABASE.MY_SCHEMA.CUSTOMER',
     '(CUSTOMER_CITY)'
 );
       `),
-      '3. Add a clustering key': '<p>If clustering is justified by the workload, you can define a clustering key:</p>' + code(`
+      '3. Define a clustering key': '<p>If justified by the workload, define a clustering key:</p>' + code(`
 ALTER TABLE CUSTOMER
 CLUSTER BY (CUSTOMER_CITY);
-      `) + note('<b>Note:</b> clustering has maintenance and credit costs. Do not apply it to every table. Consider table size, query patterns, natural clustering and pruning effectiveness.')
+      `) + note('Clustering has a cost, so do not apply it to every table.')
     })}
 
     <h2 class="s">5. Interview-ready answer</h2>
     <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
-      <p>"I would start by opening the Snowflake Query Profile and identifying the most expensive execution step. I would examine bytes scanned, partitions scanned versus total partitions, partition pruning, join operations, data redistribution and local or remote spilling.</p>
-      <p>If excessive scanning is the issue, I would review the filters, avoid unnecessary SELECT *, and check whether the table's micro-partition organization supports the query pattern. If appropriate, I would consider clustering keys.</p>
-      <p>If joins are expensive, I would check join conditions, data volume, cardinality and unnecessary data movement. If spilling occurs, I would evaluate warehouse sizing and query complexity.</p>
-      <p>Finally, I would compare execution time and resource consumption before and after optimization."</p>
+      <p>"I would first analyze the Query Profile to identify the expensive execution step. I would check bytes scanned, partition pruning, joins, data movement and spilling. Based on the findings, I would optimize filters, joins and column selection, and consider clustering if it improves pruning. Finally, I would compare execution time and credit consumption."</p>
     </details>
 
     <h2 class="s">Memory shortcut: S-P-J-S-C</h2>
     <p>Click each letter.</p>
     ${steps([
-      ['S · Scan bytes',        'How much data did the query read? Is excessive data being scanned?'],
+      ['S · Scan bytes',        'How much data did the query read?'],
       ['P · Partition pruning', 'Partitions scanned versus total. Is pruning effective?'],
-      ['J · Join operations',   'Check join conditions, cardinality and unnecessary data movement.'],
-      ['S · Spilling',          'Local or remote spilling means the warehouse may be under-sized or the query too heavy.'],
-      ['C · Clustering',        'Consider a clustering key only if the workload justifies the cost.']
+      ['J · Join operations',   'Check for row explosion and expensive data movement.'],
+      ['S · Spilling',          'Data moved to storage means memory pressure.'],
+      ['C · Clustering',        'Consider a clustering key only if it improves pruning.']
     ])}
-    ${note('<b>Remember:</b> Profile first, optimize second, scale last.')}
+    ${note('<b>Remember:</b> Profile first → Optimize second → Scale last.')}
 
-    <h2 class="s">6. Possible interviewer follow-up questions</h2>
+    <h2 class="s">6. Possible follow-up questions</h2>
     <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
-    ${qa('What are micro-partitions in Snowflake?', `Snowflake automatically divides table data into contiguous storage units called micro-partitions (roughly 50 to 500 MB of uncompressed data each). They are stored in a columnar format, and Snowflake keeps metadata for each one, such as the minimum and maximum values of every column.`)}
+    ${qa('What are micro-partitions?', `Snowflake automatically divides table data into contiguous storage units called micro-partitions (roughly 50 to 500 MB of uncompressed data each). They are stored in a columnar format, and Snowflake keeps metadata for each one, such as the minimum and maximum values of every column.`)}
     ${qa('What is partition pruning?', `Using that metadata, Snowflake skips the micro-partitions that cannot contain rows matching the query filter, so only the relevant partitions are read.`)}
     ${qa('What is the difference between local and remote spilling?', `When a query needs more memory than the warehouse has, intermediate data is first spilled to local disk (faster). If that is not enough, it is spilled to remote cloud storage, which is much slower. Remote spilling is a strong sign the warehouse is too small or the query needs to be simplified.`)}
     ${qa('What is a clustering key?', `One or more columns or expressions you define on a large table so that rows with similar values are stored together in the same micro-partitions. This improves pruning for queries that filter on those columns.`)}
-    ${qa('Does Snowflake automatically cluster tables?', `Data is naturally ordered by how it was loaded. If you define a clustering key, Snowflake's Automatic Clustering service maintains the clustering in the background, and it uses credits. Without a clustering key, there is no automatic reclustering.`)}
     ${qa('When should you avoid clustering?', `On small tables, on tables that change very frequently (reclustering cost can outweigh the benefit), when queries do not filter on the key, or when pruning is already effective.`)}
 
     <!-- ADD NEW FOLLOW-UP QUESTIONS ABOVE THIS LINE -->
