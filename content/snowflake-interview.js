@@ -4,7 +4,7 @@
    Add a heading with <h2 class="s">Heading</h2>. Do not use backticks inside the text (except around code). */
 HUB.section("snowflake", {ic:"❓", name:"Interview Questions", pages:[
 
-  {id:"iq-normal", t:"Normal Interview Questions", h:`
+  {id:"iq-normal", t:"Basic Interview Questions", h:`
     <p>Definitions and concepts you are expected to explain.</p>
 
     <h2 class="s">Snowflake basics</h2>
