@@ -1,10 +1,10 @@
 /* SNOWFLAKE: INTERVIEW QUESTIONS   (replace content/snowflake-interview.js with this file)
 
    HOW TO ADD THINGS
-   - Quick question:  copy one  ${qa('Question', 'Answer')}  line into the page "Normal Interview Questions".
+   - Quick question:  copy one  ${qa('Question', 'Answer')}  line into the page "Basic Interview Questions".
    - Full deep-dive question (like Q1):  copy the whole {id: "iq-q1-slow-query", ...} block, paste it after
      the last page block (keep the comma), give it a NEW id (letters, digits, hyphens) and a new title,
-     then replace the text. Also add a link to it on the "Normal Interview Questions" page.
+     then replace the text. Also add a link to it on the "Basic Interview Questions" page.
    - Do not use backticks inside your text. Code goes inside code(`...`) and needs no escaping. */
 
 /* Small drawing helper for section 3 (pure HTML bars, no extra files needed).
@@ -20,8 +20,8 @@ function pruneBars(good){
 
 HUB.section("snowflake", {ic:"❓", name:"Interview Questions", pages:[
 
-  /* ---------- PAGE: Normal Interview Questions (index + quick questions) ---------- */
-  {id:"iq-normal", t:"Normal Interview Questions", h:`
+  /* ---------- PAGE: Basic Interview Questions (index + quick questions) ---------- */
+  {id:"iq-normal", t:"Basic Interview Questions", h:`
     <p>Definitions and concepts you are expected to explain.</p>
 
     <h2 class="s">Deep-dive questions</h2>
