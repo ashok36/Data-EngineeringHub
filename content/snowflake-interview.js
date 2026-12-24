@@ -25,7 +25,7 @@ HUB.section("snowflake", {ic:"❓", name:"Interview Questions", pages:[
     <style>h3.qh{font:700 18px var(--serif);margin:26px 0 8px;padding-left:10px;border-left:4px solid var(--acc)}</style>
     <p>Click a question to see the full answer.</p>
 
-
+    <h2 class="s">Performance and troubleshooting</h2>
     ${qa('Q1. A Snowflake query is running very slowly. How do you troubleshoot it?', `    ${note('<b>Very important interview question.</b> Learn it in order: problem, Query Profile, pruning, SQL, answer, follow-ups.')}
 
     <h3 class="qh">1. Understand the problem</h3>
@@ -704,14 +704,425 @@ FROM TABLE(INFORMATION_SCHEMA.POLICY_REFERENCES(
       ${qa("How does role hierarchy affect masking?", `IS_ROLE_IN_SESSION returns true for roles inherited through the active role's hierarchy. CURRENT_ROLE() matches only the exact active role.`)}
       ${qa("What is the difference between masking and encryption?", `Encryption protects data at rest and in transit. Masking controls what authorized query users see. Masking does not replace encryption.`)}
     `)}
+    ${qa("Q11. An ETL job failed halfway through. How do you restart without creating duplicates?", `
+      ${note(`<b>Topic:</b> Medallion Architecture + MERGE`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose you have a pipeline:</p><ul><li>1 million records received.</li><li>600,000 records processed successfully.</li><li>The ETL job failed.</li><li>You restart the pipeline.</li></ul><p>How do you prevent the first 600,000 records from being inserted again? The solution involves <b>idempotent processing, deduplication and MERGE</b>.</p>
+      ${note(`<b>Added note:</b> a single INSERT or MERGE statement in Snowflake is atomic: it either commits fully or not at all. A "halfway" failure usually means a multi-step job where earlier steps already committed. That is why the whole job must be safe to run again.`)}
+      <h3 class="qh">2. Understand the Medallion architecture</h3>
+      ${flow(["Source files", "Bronze|raw data", "Silver|clean + deduplicate", "Gold|MERGE on business key", "Reports"], 3)}
+      <p><small>Added: diagram drawn by Claude to replace the image link.</small></p>
+      <table><tr><th>Layer</th><th>Purpose</th><th>Example</th></tr><tr><td>Bronze</td><td>Raw data</td><td>Original customer files</td></tr><tr><td>Silver</td><td>Cleaned data</td><td>Validated and deduplicated records</td></tr><tr><td>Gold</td><td>Business-ready data</td><td>Customer and policy reporting</td></tr></table>
+      <h3 class="qh">3. Practical SQL</h3>
+      ${tabset({
+        "1. MERGE into Gold": `<p>Suppose SILVER_POLICY contains records that need to be loaded into GOLD_POLICY.</p>` + code(`
+MERGE INTO GOLD_POLICY T
+USING (
+    SELECT
+        POLICY_ID,
+        CUSTOMER_ID,
+        PREMIUM,
+        UPDATED_AT
+    FROM SILVER_POLICY
+    QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY POLICY_ID
+        ORDER BY UPDATED_AT DESC
+    ) = 1
+) S
+
+ON T.POLICY_ID = S.POLICY_ID
+
+WHEN MATCHED
+AND S.UPDATED_AT >= T.UPDATED_AT
+THEN UPDATE SET
+    T.CUSTOMER_ID = S.CUSTOMER_ID,
+    T.PREMIUM = S.PREMIUM,
+    T.UPDATED_AT = S.UPDATED_AT
+
+WHEN NOT MATCHED THEN
+INSERT (
+    POLICY_ID,
+    CUSTOMER_ID,
+    PREMIUM,
+    UPDATED_AT
+)
+VALUES (
+    S.POLICY_ID,
+    S.CUSTOMER_ID,
+    S.PREMIUM,
+    S.UPDATED_AT
+);
+`) + note(`<b>Added note:</b> this is safe to rerun because a key already in Gold is updated, not inserted again, and running the same MERGE twice leaves the same final result. The condition S.UPDATED_AT &gt;= T.UPDATED_AT also stops an old replayed row from overwriting a newer Gold row.`) + note(`<b>Added note:</b> the QUALIFY step is required. If two source rows match one target row, Snowflake can raise a nondeterministic merge error. Also add a second ORDER BY column (such as an ingestion timestamp or batch ID) so that rows with the same UPDATED_AT always pick the same winner. A NULL UPDATED_AT makes the comparison false, so that row is never updated. Clean NULLs in Silver first.`),
+        "2. Audit table": `<p>Added: your list of things to maintain, as a table:</p>` + code(`
+CREATE TABLE IF NOT EXISTS ETL_BATCH_AUDIT (
+    BATCH_ID STRING,
+    FILE_NAME STRING,
+    STATUS STRING,
+    SOURCE_ROWS NUMBER,
+    TARGET_ROWS NUMBER,
+    ERROR_DETAILS STRING,
+    RETRY_COUNT NUMBER DEFAULT 0,
+    STARTED_AT TIMESTAMP_NTZ,
+    ENDED_AT TIMESTAMP_NTZ
+);
+`) + note(`<b>Added note:</b> STATUS can be RUNNING, SUCCESS or FAILED. This is the processing status and retry status from your list.`),
+        "3. Track the batch": `<p>Added: how the audit table is used around the load:</p>` + code(`
+-- 1. Start or restart the batch (a batch already marked SUCCESS is not touched)
+MERGE INTO ETL_BATCH_AUDIT A
+USING (SELECT 'B001' AS BATCH_ID, 'policy_file_01.csv' AS FILE_NAME) S
+ON A.BATCH_ID = S.BATCH_ID
+WHEN MATCHED AND A.STATUS != 'SUCCESS' THEN UPDATE SET
+    A.STATUS = 'RUNNING',
+    A.RETRY_COUNT = A.RETRY_COUNT + 1,
+    A.STARTED_AT = CURRENT_TIMESTAMP()
+WHEN NOT MATCHED THEN INSERT (BATCH_ID, FILE_NAME, STATUS, RETRY_COUNT, STARTED_AT)
+VALUES (S.BATCH_ID, S.FILE_NAME, 'RUNNING', 0, CURRENT_TIMESTAMP());
+
+-- 2. Run the Gold MERGE from the first tab
+
+-- 3. On success
+UPDATE ETL_BATCH_AUDIT
+SET STATUS = 'SUCCESS', ENDED_AT = CURRENT_TIMESTAMP()
+WHERE BATCH_ID = 'B001';
+
+-- 4. On failure (from the error handler)
+UPDATE ETL_BATCH_AUDIT
+SET STATUS = 'FAILED', ERROR_DETAILS = 'error message here', ENDED_AT = CURRENT_TIMESTAMP()
+WHERE BATCH_ID = 'B001';
+`) + note(`<b>Added note:</b> also store SOURCE_ROWS and TARGET_ROWS. Inside a stored procedure (Snowflake Scripting), SQLROWCOUNT gives the rows affected by the last MERGE. Before starting, the pipeline checks the status and skips a batch that is already SUCCESS. Because the Gold MERGE is idempotent, a rerun is still safe even if the status was never updated.`),
+        "4. Verify after restart": `<p>Added: confirm that the restart created no duplicates:</p>` + code(`
+SELECT POLICY_ID, COUNT(*) AS DUPLICATE_COUNT
+FROM GOLD_POLICY
+GROUP BY POLICY_ID
+HAVING COUNT(*) > 1;
+`) + note(`<b>Added note:</b> this query should return no rows. Also compare the row counts in the audit table with the source and target tables.`)
+      })}
+      <h3 class="qh">4. What is idempotency?</h3>
+      <p>This is an important interview concept.</p>
+      ${note(`<b>Idempotency</b> means: Running the same processing operation multiple times should produce the same final result without creating duplicate records or unwanted changes.`)}
+      <p>For production pipelines, maintain:</p><ul><li>Batch ID.</li><li>File name.</li><li>Processing status.</li><li>Source and target row counts.</li><li>Error details.</li><li>Retry status.</li></ul>
+      <h3 class="qh">5. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"I would design the pipeline using Bronze, Silver and Gold layers. Bronze retains raw data, Silver validates and deduplicates records, and Gold uses MERGE with a business key to insert or update records. I would maintain batch status and row counts in an audit table. This makes the pipeline restartable and idempotent, preventing duplicate records during retries."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: R-C-B</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["R · Raw (Bronze)", "Added: keep the original data as it arrived."],
+        ["C · Clean (Silver)", "Added: validate and deduplicate the records."],
+        ["B · Business-ready (Gold)", "Added: load with MERGE so reports see one row per key."]
+      ])}
+      ${note(`<b>Remember:</b> Bronze → Silver → Gold; retry safely using keys + deduplication + MERGE.`)}
+      <h3 class="qh">6. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("What is idempotency?", `Added: Running the same operation more than once gives the same final result, with no duplicates or unwanted changes. For example, running the Gold MERGE twice leaves GOLD_POLICY exactly as it was after the first run.`)}
+      ${qa("Why do we use MERGE?", `Added: MERGE inserts new keys and updates existing keys in one atomic statement. A plain INSERT would add the same rows again on every retry, but MERGE matches on the business key, so a retry only updates rows that already exist.`)}
+      ${qa("How do you handle duplicate records?", `Added: Deduplicate in Silver by the business key, keeping the latest row with ROW_NUMBER() and QUALIFY, and add a tie-breaker column. Deduplicate the MERGE source as well, because several source rows matching one target row can cause a merge error. Log the rejected duplicates in an exception table.`)}
+      ${qa("How do you implement audit logging?", `Added: Keep an audit table with batch ID, file name, status, source and target row counts, error details and retry count. Write RUNNING when a batch starts and SUCCESS or FAILED when it ends. On restart, skip batches that are already SUCCESS and alert on FAILED ones.`)}
+      ${qa("How do you recover a failed Stream-based pipeline?", `Added: A stream offset moves forward only when the DML that reads it commits. If the task or MERGE failed, the changes are still in the stream, so fix the cause and rerun. Using MERGE makes the rerun safe. If the stream has gone stale (outside the data retention period), recreate it and reconcile or reload the table, then check TASK_HISTORY to find why the task failed.`)}
+    `)}
+
+    ${qa("Q12. A JOIN between two very large tables is running slowly. How do you optimize it?", `
+      ${note(`<b>Topic:</b> Query Profile + Join Optimization`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose you have:</p><ul><li>POLICY table – 100 million records.</li><li>CLAIMS table – 200 million records.</li></ul><p>You execute:</p>
+      ${code(`
+SELECT *
+FROM POLICY P
+JOIN CLAIMS C
+    ON P.POLICY_ID = C.POLICY_ID;
+`)}
+      <p>The query takes a long time.</p>
+      <p>How do you optimize it?</p>
+      <h3 class="qh">2. Understand the workflow</h3>
+      ${flow(["Slow JOIN query", "Query Profile|find the JOIN node", "Check the areas below", "Fix keys, filters, columns", "Compare time|before and after"], 1)}
+      <p><small>Added: diagram drawn by Claude.</small></p>
+      <p>Check these important areas:</p>
+      <table><tr><th>Area</th><th>What to investigate</th></tr><tr><td>Join cardinality</td><td>Are too many rows generated?</td></tr><tr><td>Join keys</td><td>Are correct keys being used?</td></tr><tr><td>Data movement</td><td>Is redistribution expensive?</td></tr><tr><td>Data skew</td><td>Are some keys disproportionately common?</td></tr><tr><td>Spilling</td><td>Is intermediate data exceeding memory?</td></tr><tr><td>Filtering</td><td>Can unnecessary records be eliminated early?</td></tr></table>
+      <h3 class="qh">3. Practical SQL</h3>
+      ${tabset({
+        "1. Filter first": `<p>Instead of joining all records, filter first:</p>` + code(`
+WITH RECENT_POLICY AS (
+    SELECT
+        POLICY_ID,
+        CUSTOMER_ID
+    FROM POLICY
+    WHERE EFFECTIVE_DATE >=
+          DATEADD('YEAR', -1, CURRENT_DATE())
+),
+
+RECENT_CLAIMS AS (
+    SELECT
+        POLICY_ID,
+        CLAIM_AMOUNT
+    FROM CLAIMS
+    WHERE CLAIM_DATE >=
+          DATEADD('YEAR', -1, CURRENT_DATE())
+)
+
+SELECT
+    P.CUSTOMER_ID,
+    COUNT(*) AS CLAIM_COUNT,
+    SUM(C.CLAIM_AMOUNT) AS TOTAL_CLAIMS
+
+FROM RECENT_POLICY P
+
+JOIN RECENT_CLAIMS C
+    ON P.POLICY_ID = C.POLICY_ID
+
+GROUP BY P.CUSTOMER_ID;
+`) + `<p>This reduces the input data before joining.</p>` + note(`<b>Added note:</b> this query answers a different question from the first one. It only counts last year's claims on policies that became effective in the last year, so a recent claim on an older policy is dropped. Check that this matches the business need. If it does not, filter only CLAIMS by CLAIM_DATE and keep all policies.`) + note(`<b>Added note:</b> Snowflake can often push simple filters down by itself, so confirm in Query Profile that the filter is applied at the table scan and that most micro-partitions are skipped. Choosing only the needed columns also reduces the data moved by the JOIN.`),
+        "2. Check key skew": `<p>Added: find the join keys that appear most often in CLAIMS:</p>` + code(`
+SELECT
+    POLICY_ID,
+    COUNT(*) AS CLAIM_ROWS
+FROM CLAIMS
+GROUP BY POLICY_ID
+ORDER BY CLAIM_ROWS DESC
+LIMIT 20;
+`) + note(`<b>Added note:</b> a few very large counts point to data skew. Repeat the check on POLICY. If the same key repeats on both sides, the JOIN is many-to-many and the output can be much larger than the inputs.`),
+        "3. Check spilling": `<p>Added: find recent queries that spilled data and see how well they pruned partitions:</p>` + code(`
+SELECT
+    QUERY_ID,
+    TOTAL_ELAPSED_TIME,
+    BYTES_SCANNED,
+    PARTITIONS_SCANNED,
+    PARTITIONS_TOTAL,
+    BYTES_SPILLED_TO_LOCAL_STORAGE,
+    BYTES_SPILLED_TO_REMOTE_STORAGE
+FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY
+WHERE START_TIME >= DATEADD('DAY', -1, CURRENT_TIMESTAMP())
+ORDER BY BYTES_SPILLED_TO_REMOTE_STORAGE DESC
+LIMIT 10;
+`) + note(`<b>Added note:</b> ACCOUNT_USAGE views can lag, so the newest queries may not appear yet.`)
+      })}
+      <h3 class="qh">4. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"I would first inspect the JOIN operator in Query Profile and compare input and output row counts to identify row explosion. I would validate join keys, filter unnecessary records early and select only required columns. I would also investigate data skew, redistribution and spilling. Finally, I would compare query performance after optimization."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: K-F-R-S</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["K · Keys", "Added: check that the join keys are correct and not duplicated."],
+        ["F · Filters", "Added: filter early and select only the columns you need."],
+        ["R · Rows", "Added: compare input and output rows at the JOIN node to spot row explosion."],
+        ["S · Spilling", "Added: look for data spilled to local or remote storage."]
+      ])}
+      ${note(`<b>Remember:</b> Check join logic before increasing warehouse size.`)}
+      <h3 class="qh">5. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("What is a many-to-many JOIN?", `Added: Both tables have several rows for the same join key, so every matching pair is returned. A key with 3 rows on each side returns 9 rows, so the result can be far bigger than either input.`)}
+      ${qa("What causes row explosion?", `Added: The JOIN returns far more rows than it reads. Common causes are duplicate keys on both sides, a missing or wrong join condition (a cartesian product), and joining on a column that is not unique. Query Profile can flag an exploding join, and the JOIN node shows output rows much larger than input rows.`)}
+      ${qa("What is data skew?", `Added: A few key values are far more common than the rest, for example a default or NULL key, so a large share of the rows share the same key. Check the key distribution with GROUP BY and COUNT, then filter or handle those keys separately.`)}
+      ${qa("Does clustering always improve JOIN performance?", `Added: No. Clustering helps when queries filter on the clustering key, because Snowflake can skip micro-partitions. It does not make every JOIN faster, it has a maintenance cost, and it is not worth it on small tables or when pruning is already effective.`)}
+      ${qa("How do you identify spilling in Query Profile?", `Added: Open the expensive node, such as the Join or Aggregate, and check its statistics for bytes spilled to local storage and to remote storage. Remote spilling is the more serious sign. You can also compare the spill columns in QUERY_HISTORY.`)}
+    `)}
+    ${qa("Q13. How do you prevent duplicate file ingestion in Snowflake?", `
+      ${note(`<b>Topic:</b> Load Metadata + File Tracking`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose your source system sends:</p>
+      ${code(`
+customer_01.csv
+customer_02.csv
+customer_03.csv
+customer_01.csv
+`)}
+      <p>The same file is delivered twice.</p>
+      <p>You don't want to process customer_01.csv again.</p>
+      <p>How do you prevent duplicate ingestion?</p>
+      <h3 class="qh">2. Understand the architecture</h3>
+      ${flow(["File arrives", "Check audit table|already processed?", "Load file|if new, COPY INTO", "Validate records", "Mark processed|audit table"], 1)}
+      <p><small>Added: diagram drawn by Claude to replace the image link.</small></p>
+      <p>The workflow:</p>
+      <ol><li>File arrives.</li><li>Check whether it was previously processed.</li><li>If already processed, skip it.</li><li>Otherwise, load the file.</li><li>Validate the records.</li><li>Mark the file as successfully processed.</li></ol>
+      <h3 class="qh">3. Important concept: Snowflake Load Metadata</h3>
+      <p>Snowflake maintains file-loading metadata for COPY INTO and Snowpipe to help prevent repeated loading of recently loaded files.</p>
+      <p>However, this metadata has retention and scope limitations.</p>
+      <p>For robust production-level control, maintain your own ingestion audit table.</p>
+      ${note(`<b>Added note:</b> for COPY INTO, the load metadata is kept per target table and records the file name, file size, ETag, rows parsed, last load time and errors. It expires after 64 days. Snowpipe keeps its own metadata per pipe, and its load history is kept for 14 days. Snowpipe also does not reload a file with the same name even if the file was modified. Avoid loading the same files with both COPY INTO and Snowpipe.`)}
+      <h3 class="qh">4. Practical SQL</h3>
+      ${tabset({
+        "1. Audit table": `<p>Create an audit table:</p>` + code(`
+CREATE TABLE FILE_INGEST_AUDIT (
+    FILE_NAME STRING,
+    FILE_CHECKSUM STRING,
+    LOAD_STATUS STRING,
+    LOADED_AT TIMESTAMP_NTZ
+);
+`),
+        "2. Check the file": `<p>Check whether the file was processed:</p>` + code(`
+SELECT *
+FROM FILE_INGEST_AUDIT
+WHERE FILE_CHECKSUM = 'example_checksum'
+AND LOAD_STATUS = 'SUCCESS';
+`) + note(`<b>Added note:</b> 'example_checksum' is a placeholder. You can take a checksum for a staged file from the md5 column of LIST @stage_name, or from METADATA$FILE_CONTENT_KEY when you query staged files. For external cloud storage this value can be the cloud provider's ETag, which is not always a plain MD5, so use the same source every time.`),
+        "3. Load the file": `<p>Load the file:</p>` + code(`
+COPY INTO CUSTOMER_RAW
+FROM @CUSTOMER_STAGE
+FILE_FORMAT = (TYPE = CSV)
+ON_ERROR = 'ABORT_STATEMENT';
+`) + note(`<b>Added note:</b> as written, this loads every file in the stage that Snowflake has not already loaded into CUSTOMER_RAW. To load only the file you checked, name it, for example FILES = ('customer_01.csv'), or use PATTERN.`),
+        "4. Record the file": `<p>After successful validation, record the file:</p>` + code(`
+INSERT INTO FILE_INGEST_AUDIT
+VALUES (
+    'customers_20261220.csv',
+    'example_checksum',
+    'SUCCESS',
+    CURRENT_TIMESTAMP()
+);
+`) + note(`<b>Added note:</b> naming the columns, as in INSERT INTO FILE_INGEST_AUDIT (FILE_NAME, FILE_CHECKSUM, LOAD_STATUS, LOADED_AT), is safer, because the VALUES list then does not depend on the column order of the table.`),
+        "5. Load history": `<p>Added: see which files Snowflake loaded into the table in the last 7 days:</p>` + code(`
+SELECT
+    FILE_NAME,
+    LAST_LOAD_TIME,
+    STATUS,
+    ROW_COUNT,
+    ROW_PARSED
+FROM TABLE(INFORMATION_SCHEMA.COPY_HISTORY(
+    TABLE_NAME => 'CUSTOMER_RAW',
+    START_TIME => DATEADD('DAY', -7, CURRENT_TIMESTAMP())
+));
+`)
+      })}
+      <p>In a production implementation, coordinate file claims, loading and audit updates so concurrent processes cannot process the same file unintentionally.</p>
+      ${note(`<b>Added note:</b> Snowflake sets a load status on the files named in a COPY statement, so two parallel COPY statements do not load the same file into the same table. Your own audit table has no such protection. One common idea is to insert a CLAIMED row for the file first and let only the process that inserted it continue. Test this under concurrent runs before relying on it.`)}
+      <h3 class="qh">5. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"I would use Snowflake's file load metadata as the first protection against duplicate file loading. For stronger control, I would maintain an ingestion audit table containing file name, checksum, processing status and load timestamp. Before processing, I would check whether the file was already successfully loaded. I would also deduplicate records using business keys because different files can contain the same business data."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: C-L-V-M</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["C · Check file", "Added: look the file up in the audit table first."],
+        ["L · Load file", "Added: load it only if it is new."],
+        ["V · Validate records", "Added: check the loaded rows before you trust them."],
+        ["M · Mark processed", "Added: record the file as SUCCESS in the audit table."]
+      ])}
+      ${note(`<b>Remember:</b> File-level deduplication + Row-level deduplication.`)}
+      <h3 class="qh">6. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("How does Snowflake identify previously loaded files?", `Added: For each target table it keeps load metadata: the file name, file size, ETag, rows parsed, last load time and any errors. When COPY INTO runs, files already recorded in that metadata are skipped.`)}
+      ${qa("How long does Snowflake retain load metadata?", `Added: For COPY INTO the load metadata expires after 64 days, and Snowpipe load history is kept for 14 days. If a staged file's LAST_MODIFIED date is older than 64 days and Snowflake cannot tell whether it was loaded, COPY skips it unless you set LOAD_UNCERTAIN_FILES or FORCE.`)}
+      ${qa("What happens if a file is reloaded using FORCE = TRUE?", `Added: FORCE = TRUE loads all files and ignores the load metadata, so files that were already loaded are loaded again and their rows are duplicated in the table. Snowflake does not remove the duplicate rows for you.`)}
+      ${qa("Can two different files contain duplicate records?", `Added: Yes. For example, a correction file can repeat rows from an earlier file. File-level checks do not catch this, so also deduplicate rows by business key, for example with QUALIFY ROW_NUMBER() or MERGE.`)}
+      ${qa("Why should we maintain a checksum?", `Added: A file name can be reused for different content, and the same content can arrive under a different name. A checksum identifies the content, so you can detect a re-delivered identical file and also a changed file with the same name.`)}
+    `)}
+    ${qa("Q14. What are Apache Iceberg Tables in Snowflake?", `
+      ${note(`<b>Topic:</b> Advanced Snowflake / Lakehouse`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose an organization stores large amounts of data in AWS S3 or Azure storage.</p>
+      <p>The organization wants to access the same data using different processing engines, such as:</p><ul><li>Snowflake</li><li>Apache Spark</li><li>Other compatible query engines</li></ul>
+      <p>They don't want to depend entirely on one proprietary table format.</p>
+      <p>Solution: Apache Iceberg.</p>
+      <h3 class="qh">2. Understand Apache Iceberg architecture</h3>
+      ${stack(["Snowflake · Spark · other engines|Query engines", "Catalog|Tracks table metadata and location", "Metadata · manifests · snapshots|Describe table structure and state", "Data files (Parquet)|Stored in S3 or Azure storage"], 2)}
+      <p><small>Added: diagram drawn by Claude to replace the image link.</small></p>
+      <p>Apache Iceberg is an open table format.</p>
+      <p>It organizes table data using:</p>
+      <table><tr><th>Component</th><th>Purpose</th></tr><tr><td>Data files</td><td>Store actual records, commonly Parquet</td></tr><tr><td>Metadata files</td><td>Describe table structure and state</td></tr><tr><td>Manifest files</td><td>Track data files</td></tr><tr><td>Snapshots</td><td>Represent table states over time</td></tr><tr><td>Catalog</td><td>Tracks table metadata and location</td></tr></table>
+      <h3 class="qh">3. How Snowflake works with Iceberg</h3>
+      <p>Snowflake supports Iceberg tables with supported storage and catalog configurations.</p>
+      <p>Two important concepts:</p><ul><li><b>External Volume:</b> Provides access to cloud storage.</li><li><b>Catalog Integration:</b> Connects Snowflake to the relevant catalog, where applicable.</li></ul>
+      <p>There are different management models, including Snowflake-managed and externally managed Iceberg tables. Their configuration and supported operations differ.</p>
+      ${note(`<b>Added note:</b> Snowflake-managed tables use CATALOG = 'SNOWFLAKE', and Snowflake can read and write them. Newer Snowflake releases also let a Snowflake-managed table use Snowflake-provided storage with EXTERNAL_VOLUME = 'SNOWFLAKE_MANAGED', so no external volume object is needed. This area changes often, so check the current documentation.`)}
+      <h3 class="qh">4. Practical SQL</h3>
+      ${tabset({
+        "1. Create the table": `<p>Illustrative Snowflake-managed Iceberg table:</p>` + code(`
+CREATE ICEBERG TABLE CUSTOMER_ICEBERG
+EXTERNAL_VOLUME = 'MY_EXTERNAL_VOLUME'
+CATALOG = 'SNOWFLAKE'
+BASE_LOCATION = 'customer_iceberg/';
+`) + note(`<b>Added note:</b> the CREATE ICEBERG TABLE syntax for a Snowflake-managed table expects column definitions, or a CTAS or clone source. As written, this example has none, so it will not run as it is. A corrected version that matches the columns used in the next tab:`) + code(`
+CREATE ICEBERG TABLE CUSTOMER_ICEBERG (
+    CUSTOMER_ID INT,
+    CUSTOMER_NAME STRING
+)
+EXTERNAL_VOLUME = 'MY_EXTERNAL_VOLUME'
+CATALOG = 'SNOWFLAKE'
+BASE_LOCATION = 'customer_iceberg/';
+`),
+        "2. Query it": `<p>Query it:</p>` + code(`
+SELECT
+    CUSTOMER_ID,
+    CUSTOMER_NAME
+FROM CUSTOMER_ICEBERG
+LIMIT 10;
+`),
+        "3. Inspect Iceberg files": `<p>Inspect Iceberg files:</p>` + code(`
+SELECT *
+FROM TABLE(
+    INFORMATION_SCHEMA.ICEBERG_TABLE_FILES(
+        TABLE_NAME => 'CUSTOMER_ICEBERG'
+    )
+);
+`) + note(`<b>Added note:</b> the documentation describes ICEBERG_TABLE_FILES for externally managed Iceberg tables. CUSTOMER_ICEBERG above is Snowflake-managed (CATALOG = 'SNOWFLAKE'), so this call may not work for it. For a Snowflake-managed table, this returns the location of the root metadata file. It needs a role with OWNERSHIP on the table:`) + code(`
+SELECT SYSTEM$GET_ICEBERG_TABLE_INFORMATION('CUSTOMER_ICEBERG');
+`),
+        "4. External volume": `<p>Added: an illustrative external volume for S3 (the names, bucket and role are placeholders):</p>` + code(`
+CREATE EXTERNAL VOLUME MY_EXTERNAL_VOLUME
+    STORAGE_LOCATIONS = (
+        (
+            NAME = 'my-s3-location'
+            STORAGE_PROVIDER = 'S3'
+            STORAGE_BASE_URL = 's3://my-company-bucket/iceberg/'
+            STORAGE_AWS_ROLE_ARN = 'arn:aws:iam::123456789012:role/my-snowflake-role'
+        )
+    );
+`) + note(`<b>Added note:</b> after creating it, run DESC EXTERNAL VOLUME MY_EXTERNAL_VOLUME and use the AWS values it returns to finish the trust relationship on the IAM role. For Azure or GCS, the storage settings differ.`)
+      })}
+      <p>The external volume and other prerequisites must already be configured. Exact syntax and capabilities depend on the selected Iceberg table type and catalog.</p>
+      <h3 class="qh">5. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"Apache Iceberg is an open table format that tracks data files using metadata, manifests and snapshots. Snowflake supports Iceberg tables, allowing organizations to query lakehouse data while maintaining interoperability with other engines. I would explain the role of the catalog and external volume, and clarify whether Snowflake or an external catalog manages the table."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: D-M-S-C</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["D · Data files", "Added: the actual records, commonly Parquet."],
+        ["M · Metadata", "Added: describes the table structure and state."],
+        ["S · Snapshots", "Added: the table state at a point in time."],
+        ["C · Catalog", "Added: tracks the table and where its metadata is."]
+      ])}
+      ${note(`<b>Remember:</b> Iceberg = Open Format + Data Files + Metadata + Snapshots.`)}
+      <h3 class="qh">6. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("What is the difference between Iceberg tables and native Snowflake tables?", `Added: A native table stores data in Snowflake's own internal format, fully managed by Snowflake. An Iceberg table uses the open Iceberg format with Parquet data files, so other engines can read the same data. Some features and operations differ between the two, so check the current documentation.`)}
+      ${qa("What is an external volume?", `Added: A Snowflake object that holds the cloud storage location, such as an S3 bucket path, and the identity Snowflake uses to access it. Iceberg tables use it to read and write their data and metadata files.`)}
+      ${qa("What is a catalog?", `Added: The component that tracks Iceberg tables and the location of each table's current metadata file. It can be Snowflake itself or an external catalog, connected to Snowflake through a catalog integration.`)}
+      ${qa("What are Iceberg snapshots?", `Added: A snapshot is the state of the table at a point in time, meaning the set of data files that made up the table after a commit. Every change creates a new snapshot, which gives consistent reads and lets you look at earlier table states.`)}
+      ${qa("What is the difference between Snowflake-managed and externally managed Iceberg tables?", `Added: With a Snowflake-managed table, Snowflake is the catalog and can read and write the table. With an externally managed table, another catalog owns the metadata, and Snowflake needs a catalog integration and a refresh to see new snapshots. Supported operations differ, so check the current documentation.`)}
+    `)}
+
     <!-- ADD NEW FULL-ANSWER QUESTIONS ABOVE THIS LINE (copy the whole qa( ... ) block of Q1) -->
 
-    <h2 class="s">Snowflake basics</h2>
-    ${qa('What is a micro-partition?', 'Snowflake automatically stores table data in compressed, columnar units called micro-partitions, and keeps metadata about each one so queries can skip partitions they do not need.')}
-    ${qa('Time Travel vs Fail-safe?', 'Time Travel lets you query or restore data within the retention period, and you can use it yourself. Fail-safe is a further 7-day period for Snowflake-assisted recovery only.')}
-    ${qa('What is a stream?', 'A stream tracks changes (inserts, updates, deletes) on a table so you can process only the new changes.')}
+    <!-- QUESTIONS-END MARKER, do not remove. snowflake-interview-2.js inserts Q11 and later questions above this text: <h2 class="s">Snowflake basics</h2> -->
 
-    <!-- ADD NEW QUICK QUESTIONS ABOVE THIS LINE -->
+    <h2 class="s">Shortcuts / Hints</h2>
+    <style>
+      table.rev td:first-child{width:3em;text-align:center}
+      table.rev.hide-sol td:nth-child(3){filter:blur(7px);transition:filter .15s}
+      table.rev.hide-sol td:nth-child(3):hover{filter:none}
+    </style>
+    <p>Use this table for quick revision before your interview.</p>
+    <p><label><input type="checkbox" onchange="this.closest('p').nextElementSibling.classList.toggle('hide-sol',this.checked)"> Hide the solutions to test yourself (hover over a blurred answer to peek, untick to show all)</label></p>
+    <table class="rev">
+      <tr><th>Q</th><th>Interview scenario</th><th>Solution to remember</th></tr>
+      <tr><td>1</td><td>Query running slowly</td><td>Query Profile, pruning, clustering</td></tr>
+      <tr><td>2</td><td>Accidentally deleted data</td><td>Time Travel, UNDROP</td></tr>
+      <tr><td>3</td><td>Create test environment</td><td>Zero-Copy Cloning</td></tr>
+      <tr><td>4</td><td>Incremental processing</td><td>Streams</td></tr>
+      <tr><td>5</td><td>Automate incremental pipeline</td><td>Streams + Tasks + MERGE</td></tr>
+      <tr><td>6</td><td>Too many concurrent users</td><td>Separate WH + Multi-cluster</td></tr>
+      <tr><td>7</td><td>Snowflake cost increasing</td><td>Compute + Storage + Transfer</td></tr>
+      <tr><td>8</td><td>Automatically load files</td><td>Snowpipe / COPY INTO</td></tr>
+      <tr><td>9</td><td>Semi-structured JSON</td><td>VARIANT + FLATTEN</td></tr>
+      <tr><td>10</td><td>Mask sensitive data</td><td>Masking Policies + RBAC</td></tr>
+      <tr><td>11</td><td>ETL failed halfway</td><td>Bronze → Silver → Gold + MERGE</td></tr>
+      <tr><td>12</td><td>Large JOIN running slowly</td><td>Query Profile + Join optimization</td></tr>
+      <tr><td>13</td><td>Duplicate file ingestion</td><td>Load Metadata + Audit Table</td></tr>
+      <tr><td>14</td><td>Apache Iceberg</td><td>Open Format + Metadata + Snapshots</td></tr>
+      <!-- ADD NEW SHORTCUT ROWS ABOVE THIS LINE: <tr><td>15</td><td>Scenario</td><td>Solution</td></tr> -->
+    </table>
   `},
 
   /* ---------- PAGE: Scenario-Based Interview Questions ---------- */
