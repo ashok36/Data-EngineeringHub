@@ -115,6 +115,595 @@ CLUSTER BY (CUSTOMER_CITY);
 
   
     `)}
+    ${qa("Q2. Accidentally deleted a production table. How do you recover it?", `
+      ${note(`<b>Topic:</b> Time Travel, UNDROP and Fail-safe`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose somebody executes:</p>
+      ${code(`
+DROP TABLE CUSTOMER;
+`)}
+      <p>Now your production CUSTOMER table is missing. How do you recover it? Snowflake provides Time Travel and Fail-safe capabilities.</p>
+      <h3 class="qh">2. Understand the recovery workflow</h3>
+      ${flow(["Table dropped", "Time Travel period|UNDROP / AT / BEFORE", "Fail-safe (7 days)|Snowflake Support only", "Purged"], 1)}
+      <p>There are two primary methods:</p><ul><li><b>UNDROP:</b> recover a dropped object within its retention period.</li><li><b>Time Travel:</b> access or restore historical table data.</li></ul>
+      <h3 class="qh">3. Method 1 – UNDROP</h3>
+      ${tabset({
+        "Table": `<p>Recover a dropped table:</p>` + code(`
+UNDROP TABLE CUSTOMER;
+`),
+        "Schema": `<p>Recover a dropped schema:</p>` + code(`
+UNDROP SCHEMA SALES;
+`),
+        "Database": `<p>Recover a dropped database:</p>` + code(`
+UNDROP DATABASE PRODUCTION_DB;
+`),
+        "If the name is taken": `<p>If a table named CUSTOMER already exists, UNDROP fails. Rename the existing one first:</p>` + code(`
+ALTER TABLE CUSTOMER RENAME TO CUSTOMER_NEW;
+UNDROP TABLE CUSTOMER;
+`) + note(`<b>Added note:</b> UNDROP and Time Travel only work inside the retention period (1 day by default, up to 90 days on Enterprise and above).`)
+      })}
+      <h3 class="qh">4. Method 2 – Time Travel</h3>
+      <p>Suppose a user accidentally deleted customer records. You can access historical data:</p>
+      ${tabset({
+        "Query history": code(`
+SELECT *
+FROM CUSTOMER
+AT (
+    OFFSET => -3600
+);
+`) + note(`This accesses the table as it existed approximately one hour earlier. The offset is in seconds.`),
+        "Create a restored copy": `<p>Create a restored copy:</p>` + code(`
+CREATE TABLE CUSTOMER_RESTORE AS
+SELECT *
+FROM CUSTOMER
+AT (
+    OFFSET => -3600
+);
+`) + note(`<b>Added note:</b> validate the copy, then insert only the missing rows or swap the tables. To go back to just before a bad statement, use BEFORE (STATEMENT =&gt; '&lt;query_id&gt;').`)
+      })}
+      <h3 class="qh">5. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"If a production table is accidentally dropped, I would first check whether it is within the Time Travel retention period and use UNDROP TABLE to recover it. If records were deleted or modified, I would use AT or BEFORE to access historical data and restore the required records. I would validate the restored data before applying it to production. If Time Travel has expired, I would investigate Fail-safe recovery through Snowflake Support, if eligible."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: D-H-V</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["D · Dropped object?", "UNDROP."],
+        ["H · Historical data?", "Time Travel."],
+        ["V · Validate", "Validate the recovery before applying it to production."]
+      ])}
+      ${note(`<b>Remember:</b> UNDROP for dropped objects; Time Travel for historical data.`)}
+      <h3 class="qh">6. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("What is the difference between Time Travel and Fail-safe?", `Time Travel lets you query, clone or restore data yourself during the retention period. Fail-safe is an extra 7 days after that, and only Snowflake Support can recover data from it.`)}
+      ${qa("How long is data retained?", `Time Travel is 1 day by default, and up to 90 days on Enterprise edition and above for permanent tables. Fail-safe adds 7 days for permanent tables. Transient and temporary tables have no Fail-safe.`)}
+      ${qa("Can you recover a dropped database?", `Yes, with UNDROP DATABASE, within the retention period.`)}
+      ${qa("Can you recover data after the retention period?", `Only through Fail-safe by contacting Snowflake Support, for eligible tables. Do not rely on it as your backup plan.`)}
+    `)}
+    ${qa("Q3. How do you create a production-like test environment without copying all the data?", `
+      ${note(`<b>Topic:</b> Zero-Copy Cloning`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose your production database contains:</p><ul><li>500 tables</li><li>2 TB of data</li><li>Millions of customer records</li></ul><p>You want a development environment with the same initial data without physically copying everything. Solution: <b>Zero-Copy Cloning</b>.</p>
+      <h3 class="qh">2. Understand the architecture</h3>
+      ${flow(["Production tables", "Shared micro-partitions|no data copied", "Clone (DEV)", "Clone changes|stored separately"], 1)}
+      <p>Initially, the production and cloned databases share existing micro-partitions. When you modify the clone, the changed data is stored separately. This is called <b>copy-on-write</b> behavior.</p>
+      <h3 class="qh">3. Practical SQL</h3>
+      ${tabset({
+        "Database": `<p>Clone an entire database:</p>` + code(`
+CREATE DATABASE DEV_DB
+CLONE PROD_DB;
+`),
+        "Schema": `<p>Clone a schema:</p>` + code(`
+CREATE SCHEMA DEV_SCHEMA
+CLONE PROD_DB.PUBLIC;
+`),
+        "Table": `<p>Clone a table:</p>` + code(`
+CREATE TABLE DEV_CUSTOMER
+CLONE PROD_DB.PUBLIC.CUSTOMER;
+`),
+        "Historical": `<p>Clone historical data:</p>` + code(`
+CREATE TABLE DEV_CUSTOMER
+CLONE PROD_DB.PUBLIC.CUSTOMER
+AT (OFFSET => -3600);
+`) + note(`<b>Added note:</b> the point in time must still be inside the Time Travel retention period. A clone contains the real production data, so mask or remove sensitive columns before developers use it.`)
+      })}
+      <h3 class="qh">4. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"I would use Snowflake Zero-Copy Cloning to create a production-like test environment. It initially shares the underlying micro-partitions instead of physically duplicating all the data. When changes are made to the clone, Snowflake stores the modified data separately. This reduces initial storage requirements and allows quick environment creation. I would also apply masking policies and RBAC to protect sensitive production data."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: SHARE → CHANGE → SEPARATE</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["SHARE", "The clone initially shares the production micro-partitions."],
+        ["CHANGE", "Changes are made to the clone."],
+        ["SEPARATE", "Only the changed data is stored separately."]
+      ])}
+      ${note(`<b>Remember:</b> Clone = Fast environment + Initially shared storage.`)}
+      <h3 class="qh">5. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("Does cloning copy all the data physically?", `No. At first the clone only references the same micro-partitions, so it is created quickly and adds almost no storage.`)}
+      ${qa("What happens when we update the cloned table?", `Only the changed data is written as new micro-partitions for the clone. Production is not affected, and the clone does not change production.`)}
+      ${qa("Can we clone a database at a historical timestamp?", `Yes, with AT or BEFORE, as long as the time is within the Time Travel retention period.`)}
+      ${qa("What is the difference between cloning and CTAS?", `CTAS runs a query and physically writes a new copy of the data, so it takes time and storage. A clone is a metadata operation that shares storage until the data changes.`)}
+    `)}
+    ${qa("Q4. How do you implement incremental data processing in Snowflake?", `
+      ${note(`<b>Topic:</b> Streams – CDC`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose an insurance company has a POLICY table with 10 million records. Every day, only 5,000 records are inserted, updated or deleted. Do you want to process all 10 million records every day? No. You want to process only the changed records. This is called <b>Change Data Capture (CDC)</b>.</p>
+      <h3 class="qh">2. Understand the workflow</h3>
+      ${flow(["POLICY table|source", "Stream|tracks changes", "Process changed rows", "Target table"], 1)}
+      <h3 class="qh">3. Practical SQL</h3>
+      ${tabset({
+        "1. Source table": `<p>Create a source table:</p>` + code(`
+CREATE TABLE POLICY (
+    POLICY_ID INT,
+    CUSTOMER_NAME VARCHAR,
+    PREMIUM DECIMAL(10,2)
+);
+`),
+        "2. Initial records": `<p>Insert initial records:</p>` + code(`
+INSERT INTO POLICY
+VALUES
+(101, 'Rahul', 15000),
+(102, 'Ravi', 20000);
+`),
+        "3. Create the stream": `<p>Create a Stream:</p>` + code(`
+CREATE STREAM POLICY_STREAM
+ON TABLE POLICY;
+`) + note(`<b>Added note:</b> a stream only tracks changes made after it is created, so the two rows inserted above do not appear in it.`),
+        "4. New data": `<p>Insert new data:</p>` + code(`
+INSERT INTO POLICY
+VALUES (103, 'Ashok', 25000);
+`),
+        "5. Read changes": `<p>Read the changes:</p>` + code(`
+SELECT *
+FROM POLICY_STREAM;
+`) + note(`<b>Added note:</b> only row 103 appears, with METADATA$ACTION = INSERT and METADATA$ISUPDATE = FALSE. Selecting from a stream does not consume it. The stream offset moves forward only when the stream is used in a committed DML statement such as INSERT or MERGE.`)
+      })}
+      <h3 class="qh">4. Important Stream metadata</h3>
+      <table><tr><th>Metadata</th><th>Purpose</th></tr><tr><td>METADATA$ACTION</td><td>INSERT or DELETE</td></tr><tr><td>METADATA$ISUPDATE</td><td>Identifies update-related records</td></tr><tr><td>METADATA$ROW_ID</td><td>Identifies the tracked row</td></tr></table>
+      ${note(`An update can appear as a DELETE and INSERT pair.`)}
+      <h3 class="qh">5. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"Snowflake Streams provide Change Data Capture functionality. They track changes made to a source table, including inserts, updates and deletes. Instead of repeatedly processing the complete source table, I consume only the changed records from the Stream. I generally combine Streams with Tasks and MERGE to build automated incremental pipelines."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: Stream = See Changes</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["Table changes", "Inserts, updates and deletes happen on the source table."],
+        ["Stream tracks changes", "The stream records what changed."],
+        ["Process changed records", "Consume only the changed rows."]
+      ])}
+      ${note(`<b>Remember:</b> A Stream shows only what changed.`)}
+      <h3 class="qh">6. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("What is CDC?", `Change Data Capture means capturing and processing only the data that changed, instead of reloading everything.`)}
+      ${qa("What is a Stream offset?", `The point in the table's change history the stream has read up to. It moves forward only when the stream is consumed in a committed DML statement.`)}
+      ${qa("What is a standard Stream?", `A standard stream tracks inserts, updates and deletes. An append-only stream tracks inserts only.`)}
+      ${qa("What happens when a Stream becomes stale?", `Its offset has fallen outside the table's data retention period, so unread changes can no longer be read and the stream has to be recreated.`)}
+      ${qa("How are updates represented in a Stream?", `As a DELETE row plus an INSERT row, with METADATA$ISUPDATE set to TRUE.`)}
+    `)}
+    ${qa("Q5. How do you automate incremental data pipelines?", `
+      ${note(`<b>Topic:</b> Streams + Tasks + MERGE`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose new policy records arrive continuously. You want Snowflake to:</p><ol><li>Identify changed records.</li><li>Execute processing automatically.</li><li>Insert new records.</li><li>Update existing records.</li></ol><p>Solution: <b>Streams + Tasks + MERGE</b>.</p>
+      <h3 class="qh">2. Understand the architecture</h3>
+      ${flow(["Source table", "Stream|captures changes", "Task|triggers", "MERGE|applies", "Target table"], 2)}
+      <table><tr><th>Component</th><th>Responsibility</th></tr><tr><td>Stream</td><td>Captures changes</td></tr><tr><td>Task</td><td>Automates execution</td></tr><tr><td>MERGE</td><td>Inserts and updates records</td></tr></table>
+      <h3 class="qh">3. Practical SQL</h3>
+      ${tabset({
+        "1. Target table": `<p>Create the target table:</p>` + code(`
+CREATE TABLE POLICY_TARGET (
+    POLICY_ID INT,
+    CUSTOMER_NAME VARCHAR,
+    PREMIUM DECIMAL(10,2)
+);
+`),
+        "2. Stream": `<p>Create a Stream:</p>` + code(`
+CREATE STREAM POLICY_STREAM
+ON TABLE POLICY;
+`) + note(`<b>Added note:</b> if you already ran Q4 in the same schema, POLICY_STREAM exists. Skip this step or use CREATE STREAM IF NOT EXISTS.`),
+        "3. Task": `<p>Create a Task:</p>` + code(`
+CREATE TASK POLICY_LOAD_TASK
+WAREHOUSE = COMPUTE_WH
+SCHEDULE = '1 MINUTE'
+WHEN SYSTEM$STREAM_HAS_DATA('POLICY_STREAM')
+AS
+MERGE INTO POLICY_TARGET T
+USING (
+    SELECT
+        POLICY_ID,
+        CUSTOMER_NAME,
+        PREMIUM
+    FROM POLICY_STREAM
+    WHERE METADATA$ACTION = 'INSERT'
+      AND METADATA$ISUPDATE = FALSE
+) S
+ON T.POLICY_ID = S.POLICY_ID
+
+WHEN MATCHED THEN UPDATE SET
+    T.CUSTOMER_NAME = S.CUSTOMER_NAME,
+    T.PREMIUM = S.PREMIUM
+
+WHEN NOT MATCHED THEN INSERT (
+    POLICY_ID, CUSTOMER_NAME, PREMIUM
+)
+VALUES (
+    S.POLICY_ID, S.CUSTOMER_NAME, S.PREMIUM
+);
+`) + note(`<b>Added note:</b> the filter METADATA$ISUPDATE = FALSE leaves out the INSERT half of every update, so changes to existing source rows will not reach POLICY_TARGET, only new rows will. To include updates, also take the INSERT rows where METADATA$ISUPDATE = TRUE.`),
+        "4. Start the Task": `<p>Start the Task:</p>` + code(`
+ALTER TASK POLICY_LOAD_TASK RESUME;
+`) + note(`<b>Added note:</b> tasks are created suspended, so RESUME is required.`)
+      })}
+      ${note(`This is a simplified insert/update example. A production pipeline must explicitly handle deletes, update pairs, duplicate source keys and ordering.`)}
+      <h3 class="qh">4. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"I would automate incremental processing using Streams and Tasks. A Stream captures changes from the source table, and a Task automatically executes the processing logic when changes are available. Inside the Task, I use MERGE to insert new records and update existing records. This avoids full-table processing and reduces unnecessary compute consumption."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: S-T-M</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["S · Stream captures", "The stream records the changes."],
+        ["T · Task triggers", "The task runs when the stream has data."],
+        ["M · MERGE applies", "MERGE inserts and updates the target."]
+      ])}
+      ${note(`<b>Remember:</b> Stream sees, Task triggers, MERGE applies.`)}
+      <h3 class="qh">5. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("What is the difference between Streams and Tasks?", `A Stream tracks changes in a table. A Task runs SQL on a schedule or when a condition is met.`)}
+      ${qa("Can Tasks run without a warehouse?", `Yes. Serverless tasks use Snowflake-managed compute, so you do not specify a warehouse.`)}
+      ${qa("What is a triggered Task?", `A task that runs when new data arrives (for example when a stream has data) instead of on a fixed schedule. Check the current Snowflake documentation for exact syntax and availability.`)}
+      ${qa("How do you handle deletes in MERGE?", `Read the DELETE rows from the stream and add a WHEN MATCHED AND METADATA$ACTION = 'DELETE' THEN DELETE branch. Remove the INSERT-only filter from the source query.`)}
+      ${qa("How do you monitor Task failures?", `Use the TASK_HISTORY information in Snowsight or ACCOUNT_USAGE, and set up error notifications for the task.`)}
+    `)}
+    ${qa("Q6. Too many users are running queries simultaneously. How do you handle it?", `
+      ${note(`<b>Topic:</b> Virtual Warehouses + Multi-cluster Warehouses`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose your company has:</p><ul><li>10 data engineers running ETL jobs.</li><li>20 analysts running SQL queries.</li><li>5 Power BI dashboards refreshing.</li><li>Several users running ad-hoc queries.</li></ul><p>Everyone is using the same Virtual Warehouse, so queries wait in the queue and performance is affected.</p>
+      <h3 class="qh">2. Understand the architecture</h3>
+      ${stack(["ETL_WH · BI_WH · ADHOC_WH · DEV_WH|Separate virtual warehouses (compute)", "Shared storage|One copy of the data, nothing is copied"], 0)}
+      <p>The solution is to separate workloads.</p><table><tr><th>Warehouse</th><th>Purpose</th></tr><tr><td>ETL_WH</td><td>Data loading and transformation</td></tr><tr><td>BI_WH</td><td>Power BI and dashboards</td></tr><tr><td>ADHOC_WH</td><td>Analyst queries</td></tr><tr><td>DEV_WH</td><td>Development and testing</td></tr></table>
+      <h3 class="qh">3. What is a Multi-cluster Warehouse?</h3>
+      <p>A multi-cluster warehouse automatically adds compute clusters to handle increased query concurrency. Two concepts to remember:</p><ul><li><b>Scale up:</b> increase warehouse size to provide more compute resources for queries.</li><li><b>Scale out:</b> add more clusters to handle concurrent queries.</li></ul>
+      ${note(`<b>Added note:</b> multi-cluster warehouses need Enterprise edition or above.`)}
+      <h3 class="qh">4. Practical SQL</h3>
+      ${tabset({
+        "ETL warehouse": `<p>Create an ETL warehouse:</p>` + code(`
+CREATE WAREHOUSE ETL_WH
+WAREHOUSE_SIZE = 'MEDIUM'
+AUTO_SUSPEND = 60
+AUTO_RESUME = TRUE;
+`),
+        "BI warehouse": `<p>Create a BI warehouse:</p>` + code(`
+CREATE WAREHOUSE BI_WH
+WAREHOUSE_SIZE = 'SMALL'
+AUTO_SUSPEND = 60
+AUTO_RESUME = TRUE;
+`),
+        "Multi-cluster": `<p>Configure multi-cluster scaling:</p>` + code(`
+ALTER WAREHOUSE BI_WH SET
+MIN_CLUSTER_COUNT = 1
+MAX_CLUSTER_COUNT = 3
+SCALING_POLICY = 'STANDARD';
+`),
+        "Monitor queuing": `<p>Added: check for queuing, which your answer says to monitor:</p>` + code(`
+SELECT
+    WAREHOUSE_NAME,
+    AVG(AVG_RUNNING) AS AVG_RUNNING,
+    AVG(AVG_QUEUED_LOAD) AS AVG_QUEUED_LOAD
+FROM SNOWFLAKE.ACCOUNT_USAGE.WAREHOUSE_LOAD_HISTORY
+WHERE START_TIME >= DATEADD('DAY', -7, CURRENT_TIMESTAMP())
+GROUP BY WAREHOUSE_NAME
+ORDER BY AVG_QUEUED_LOAD DESC;
+`) + note(`A warehouse with a high AVG_QUEUED_LOAD is a candidate for splitting workloads or scaling out.`)
+      })}
+      <h3 class="qh">5. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"I would separate workloads using dedicated Virtual Warehouses, such as ETL_WH, BI_WH and ADHOC_WH. This prevents different workloads from competing for the same compute resources. If concurrency is still high, I would configure a multi-cluster warehouse to scale out automatically. I would monitor query queuing, warehouse load and credit consumption."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: I-S-M</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["I · Isolate workloads", "Give each workload its own warehouse."],
+        ["S · Scale out", "Use a multi-cluster warehouse for concurrency."],
+        ["M · Monitor usage", "Watch queuing, load and credits."]
+      ])}
+      ${note(`<b>Remember:</b> Separate warehouses isolate workloads; multi-cluster handles concurrency.`)}
+      <h3 class="qh">6. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("What is the difference between scaling up and scaling out?", `Scaling up uses a bigger warehouse, which helps one heavy query. Scaling out adds clusters, which helps many concurrent queries.`)}
+      ${qa("Does a multi-cluster warehouse improve one query's performance?", `No. Each query runs on a single cluster. Multi-cluster only reduces queuing for concurrent queries.`)}
+      ${qa("What are Standard and Economy scaling policies?", `Standard starts extra clusters quickly to avoid queuing. Economy waits until there is enough load to keep a new cluster busy, which saves credits but may allow some queuing.`)}
+      ${qa("What is warehouse queuing?", `Queries wait in a queue when the warehouse has no free capacity to run them.`)}
+      ${qa("How does auto-suspend work?", `An idle warehouse suspends after the set time, so it stops using credits, and auto-resume starts it again on the next query.`)}
+    `)}
+    ${qa("Q7. Snowflake costs are increasing rapidly. How do you control them?", `
+      ${note(`<b>Topic:</b> Snowflake Cost Optimization`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose your Snowflake monthly bill was previously $500, but now it is $1,500. You need to identify where the additional cost is coming from. Snowflake cost broadly involves three areas: 1. Compute, 2. Storage, 3. Data transfer. Cloud Services consumption is also relevant, subject to Snowflake's billing rules and adjustments.</p>
+      <h3 class="qh">2. Understand the cost architecture</h3>
+      ${flow(["Compute|right-size, auto-suspend", "Storage|retention, cleanup", "Data transfer|limit movement", "Governance|monitors, budgets"], 0)}
+      <table><tr><th>Cost area</th><th>Examples</th><th>Optimization</th></tr><tr><td>Compute</td><td>Virtual Warehouses, serverless services</td><td>Right-sizing and workload tuning</td></tr><tr><td>Storage</td><td>Tables, Time Travel, stages</td><td>Retention and storage cleanup</td></tr><tr><td>Data transfer</td><td>Cross-region or cloud movement</td><td>Minimize unnecessary movement</td></tr><tr><td>Cloud Services</td><td>Metadata and other cloud services</td><td>Monitor applicable consumption</td></tr></table>
+      <h3 class="qh">3. Practical SQL</h3>
+      ${tabset({
+        "Top warehouses": `<p>Find warehouses consuming the most credits:</p>` + code(`
+SELECT
+    WAREHOUSE_NAME,
+    SUM(CREDITS_USED) AS TOTAL_CREDITS
+FROM SNOWFLAKE.ACCOUNT_USAGE.WAREHOUSE_METERING_HISTORY
+WHERE START_TIME >=
+      DATEADD('DAY', -7, CURRENT_TIMESTAMP())
+GROUP BY WAREHOUSE_NAME
+ORDER BY TOTAL_CREDITS DESC;
+`) + note(`<b>Added note:</b> ACCOUNT_USAGE views can lag by some hours, so the newest spend may not appear yet.`),
+        "Resource Monitor": `<p>Create a Resource Monitor:</p>` + code(`
+CREATE RESOURCE MONITOR DEV_MONITOR
+WITH CREDIT_QUOTA = 100
+FREQUENCY = MONTHLY
+TRIGGERS
+    ON 80 PERCENT DO NOTIFY
+    ON 100 PERCENT DO SUSPEND;
+`) + note(`Resource Monitors help control supported Virtual Warehouse credit usage. For broader cost visibility and alerts, use Snowflake Budgets. <b>Added note:</b> SUSPEND lets running queries finish, while SUSPEND_IMMEDIATE cancels them. Creating a monitor needs the ACCOUNTADMIN role.`),
+        "Attach to a warehouse": `<p>Added: the monitor only takes effect once it is assigned:</p>` + code(`
+ALTER WAREHOUSE DEV_WH SET RESOURCE_MONITOR = DEV_MONITOR;
+`),
+        "Biggest tables": `<p>Added: find the tables using the most storage, including Time Travel and Fail-safe:</p>` + code(`
+SELECT
+    TABLE_CATALOG,
+    TABLE_SCHEMA,
+    TABLE_NAME,
+    ROUND(ACTIVE_BYTES / POWER(1024, 3), 2) AS ACTIVE_GB,
+    ROUND(TIME_TRAVEL_BYTES / POWER(1024, 3), 2) AS TIME_TRAVEL_GB,
+    ROUND(FAILSAFE_BYTES / POWER(1024, 3), 2) AS FAILSAFE_GB
+FROM SNOWFLAKE.ACCOUNT_USAGE.TABLE_STORAGE_METRICS
+ORDER BY ACTIVE_BYTES DESC
+LIMIT 10;
+`)
+      })}
+      <h3 class="qh">4. Practical cost optimization checklist</h3>
+      <ul><li>Configure AUTO_SUSPEND and AUTO_RESUME.</li><li>Use appropriately sized warehouses.</li><li>Avoid unnecessary warehouse execution.</li><li>Optimize expensive queries.</li><li>Monitor storage growth.</li><li>Review Time Travel retention settings.</li><li>Configure Resource Monitors and Budgets.</li></ul>
+      <h3 class="qh">5. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"I would first identify whether the cost increase comes from compute, storage or data transfer. For compute, I would analyze warehouse credit consumption and expensive queries, then right-size warehouses and configure auto-suspend. I would also review storage retention and data movement. Finally, I would implement Resource Monitors and Budgets to improve cost governance."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: C-S-T-G</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["C · Compute", "Warehouses and serverless services."],
+        ["S · Storage", "Tables, Time Travel and stages."],
+        ["T · Transfer", "Cross-region or cross-cloud data movement."],
+        ["G · Governance", "Resource Monitors and Budgets."]
+      ])}
+      ${note(`<b>Remember:</b> Identify the cost driver first, then optimize it.`)}
+      <h3 class="qh">6. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("What is a Resource Monitor?", `An object that sets a credit quota for warehouses and triggers actions, such as notifying or suspending, at set usage thresholds.`)}
+      ${qa("What is the difference between a Resource Monitor and a Budget?", `A Resource Monitor can suspend warehouses when credits run out. A Budget tracks spending, shows broader cost visibility and sends alerts, but does not suspend anything. Check the current docs for details.`)}
+      ${qa("How do you identify the most expensive warehouse?", `Sum CREDITS_USED by warehouse from WAREHOUSE_METERING_HISTORY for a recent period, as in the query above.`)}
+      ${qa("How do you reduce Snowflake storage costs?", `Shorten Time Travel retention where it is not needed, drop unused tables and old clones, and use transient tables for data that can be rebuilt.`)}
+      ${qa("What is AUTO_SUSPEND?", `A warehouse setting that stops an idle warehouse after a set time, so it stops using credits.`)}
+    `)}
+    ${qa("Q8. How do you load millions of files into Snowflake automatically?", `
+      ${note(`<b>Topic:</b> Snowpipe vs COPY INTO`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose an insurance company generates thousands of customer and policy files every day. These files arrive in AWS S3 or Azure Blob Storage. You want Snowflake to load them automatically without running COPY INTO manually every time. Two approaches:</p><ul><li><b>Snowpipe</b> – continuous ingestion.</li><li><b>COPY INTO</b> – bulk or batch ingestion.</li></ul>
+      <h3 class="qh">2. Understand the architecture</h3>
+      ${flow(["Files in S3 / Blob", "Event notification", "Snowpipe|serverless load", "COPY INTO the table", "CUSTOMER_RAW"], 2)}
+      <h3 class="qh">3. Difference between Snowpipe and COPY INTO</h3>
+      <table><tr><th>Feature</th><th>Snowpipe</th><th>COPY INTO</th></tr><tr><td>Loading</td><td>Continuous</td><td>Bulk / batch</td></tr><tr><td>Trigger</td><td>File notifications or supported automation</td><td>SQL execution</td></tr><tr><td>Usage</td><td>New incoming files</td><td>Historical files</td></tr><tr><td>Automation</td><td>Automatic ingestion</td><td>Explicit execution</td></tr><tr><td>Example</td><td>Daily incoming files</td><td>Initial migration</td></tr></table>
+      <h3 class="qh">4. Practical SQL</h3>
+      ${tabset({
+        "1. External stage": `<p>Create an external stage:</p>` + code(`
+CREATE STAGE CUSTOMER_STAGE
+URL = 's3://my-company-bucket/customer/'
+STORAGE_INTEGRATION = MY_S3_INTEGRATION;
+`),
+        "2. Bulk load": `<p>Bulk load:</p>` + code(`
+COPY INTO CUSTOMER_RAW
+FROM @CUSTOMER_STAGE
+FILE_FORMAT = (
+    TYPE = CSV
+    FIELD_OPTIONALLY_ENCLOSED_BY = '"'
+)
+ON_ERROR = 'CONTINUE';
+`) + note(`<b>Added note:</b> ON_ERROR = CONTINUE skips bad rows, so check the load results afterwards. COPY INTO remembers loaded files (64 days), so the same file is not loaded twice.`),
+        "3. Snowpipe": `<p>Create Snowpipe:</p>` + code(`
+CREATE PIPE CUSTOMER_PIPE
+AUTO_INGEST = TRUE
+AS
+COPY INTO CUSTOMER_RAW
+FROM @CUSTOMER_STAGE
+FILE_FORMAT = (
+    TYPE = CSV
+    FIELD_OPTIONALLY_ENCLOSED_BY = '"'
+);
+`) + note(`<b>Note:</b> AUTO_INGEST requires the appropriate cloud notification configuration and integration. <b>Added note:</b> run SHOW PIPES to get the notification channel to point your S3 event notification (or Azure Event Grid) at. Files already in the stage before the pipe existed are not loaded automatically. Load them with COPY INTO or ALTER PIPE ... REFRESH.`),
+        "4. Pipe status": `<p>Check Snowpipe status:</p>` + code(`
+SELECT SYSTEM$PIPE_STATUS(
+    'CUSTOMER_PIPE'
+);
+`),
+        "5. Load history": `<p>Added: check for failed loads in the last 24 hours:</p>` + code(`
+SELECT *
+FROM TABLE(INFORMATION_SCHEMA.COPY_HISTORY(
+    TABLE_NAME => 'CUSTOMER_RAW',
+    START_TIME => DATEADD('HOUR', -24, CURRENT_TIMESTAMP())
+));
+`) + note(`<b>Added note:</b> very small files add overhead, so aim for larger files (roughly 100 to 250 MB compressed is the common guidance).`)
+      })}
+      <h3 class="qh">5. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"For continuously arriving files, I would use Snowpipe with an external stage and cloud event notifications. Snowpipe automatically loads new files when notifications arrive. For historical data migration or bulk loading, I would use COPY INTO. I would monitor pipe status, load history and rejected records, and avoid excessive small files."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: C-B</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["C · Continuous", "Continuous = Snowpipe."],
+        ["B · Bulk", "Bulk = COPY INTO."]
+      ])}
+      ${note(`<b>Remember:</b> Snowpipe for continuous ingestion; COPY INTO for bulk loading.`)}
+      <h3 class="qh">6. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("What is an external stage?", `A stage that points to cloud storage outside Snowflake, such as an S3 bucket or an Azure container.`)}
+      ${qa("What is AUTO_INGEST?", `A pipe setting that loads files automatically when cloud storage event notifications arrive.`)}
+      ${qa("Does Snowpipe use a Virtual Warehouse?", `No. Snowpipe is serverless, and Snowflake manages the compute and bills it separately.`)}
+      ${qa("How do you monitor failed file loads?", `Use COPY_HISTORY, SYSTEM$PIPE_STATUS and the pipe load history views.`)}
+      ${qa("What is the difference between Snowpipe and Snowpipe Streaming?", `Snowpipe loads files that are staged first. Snowpipe Streaming writes rows directly through an API without staging files, which gives lower latency.`)}
+    `)}
+    ${qa("Q9. How do you process semi-structured JSON data in Snowflake?", `
+      ${note(`<b>Topic:</b> VARIANT + FLATTEN`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose an API sends the following JSON:</p>
+      ${code(`
+{
+  "customer_id": 101,
+  "name": "Anita",
+  "policies": [
+    {
+      "policy_id": "P100",
+      "premium": 15000
+    },
+    {
+      "policy_id": "P200",
+      "premium": 22000
+    }
+  ]
+}
+`)}
+      <p>This data is nested and has multiple policies for one customer. How do you store and transform it? Solution: <b>VARIANT and FLATTEN</b>.</p>
+      <h3 class="qh">2. Understand the architecture</h3>
+      ${flow(["JSON payload", "VARIANT raw table", "FLATTEN|expand arrays", "Relational rows"], 2)}
+      <table><tr><th>Function</th><th>Purpose</th></tr><tr><td>VARIANT</td><td>Stores semi-structured data</td></tr><tr><td>PARSE_JSON</td><td>Converts JSON text into VARIANT</td></tr><tr><td>Colon notation</td><td>Accesses JSON attributes</td></tr><tr><td>FLATTEN</td><td>Expands arrays or objects into rows</td></tr></table>
+      <h3 class="qh">3. Practical SQL</h3>
+      ${tabset({
+        "1. Raw table": `<p>Create a raw table:</p>` + code(`
+CREATE TABLE CUSTOMER_JSON_RAW (
+    LOAD_ID NUMBER,
+    PAYLOAD VARIANT
+);
+`) + note(`<b>Added note:</b> keeping the raw layer in VARIANT means new JSON fields do not break the table (schema evolution).`),
+        "2. Insert JSON": `<p>Insert JSON:</p>` + code(`
+INSERT INTO CUSTOMER_JSON_RAW
+SELECT
+    1,
+    PARSE_JSON('{
+        "customer_id": 101,
+        "name": "Anita",
+        "policies": [
+            {"policy_id": "P100", "premium": 15000},
+            {"policy_id": "P200", "premium": 22000}
+        ]
+    }');
+`),
+        "3. Read fields": `<p>Read JSON fields:</p>` + code(`
+SELECT
+    PAYLOAD:customer_id::NUMBER AS CUSTOMER_ID,
+    PAYLOAD:name::STRING AS CUSTOMER_NAME
+FROM CUSTOMER_JSON_RAW;
+`) + note(`<b>Added note:</b> without a cast, a string value keeps its quotation marks, so cast with ::STRING. JSON key names are case-sensitive.`),
+        "4. Flatten": `<p>Expand nested policies:</p>` + code(`
+SELECT
+    PAYLOAD:customer_id::NUMBER AS CUSTOMER_ID,
+    F.VALUE:policy_id::STRING AS POLICY_ID,
+    F.VALUE:premium::NUMBER AS PREMIUM
+FROM CUSTOMER_JSON_RAW,
+LATERAL FLATTEN(
+    INPUT => PAYLOAD:policies
+) F;
+`) + note(`The FLATTEN operation returns two policy rows for the sample JSON document.`)
+      })}
+      <p><b>Added: the result of the FLATTEN query</b></p><table><tr><th>CUSTOMER_ID</th><th>POLICY_ID</th><th>PREMIUM</th></tr><tr><td>101</td><td>P100</td><td>15000</td></tr><tr><td>101</td><td>P200</td><td>22000</td></tr></table>
+      <h3 class="qh">4. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"I would store incoming JSON data in a VARIANT column in the raw layer. I can access nested attributes using colon notation and cast them into the required SQL data types. If the JSON contains arrays, I use LATERAL FLATTEN to expand them into individual rows. Then I validate and transform the data into relational tables."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: S-A-E</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["S · Store", "Store using VARIANT."],
+        ["A · Access", "Access using path notation."],
+        ["E · Expand", "Expand using FLATTEN."]
+      ])}
+      ${note(`<b>Remember:</b> VARIANT stores, colon accesses, FLATTEN expands.`)}
+      <h3 class="qh">5. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("What is the difference between VARIANT, OBJECT and ARRAY?", `VARIANT can hold any semi-structured value. OBJECT is a set of key-value pairs, and ARRAY is an ordered list of values.`)}
+      ${qa("What is LATERAL FLATTEN?", `It expands an array or object into one row per element, joined back to its parent row.`)}
+      ${qa("How do you handle schema evolution?", `Keep the raw data in VARIANT so new fields do not break the load, and add the new fields to the relational layer when needed. Snowflake also supports table schema evolution when loading files.`)}
+      ${qa("Can Snowflake directly query JSON files?", `Yes. You can query staged JSON files directly, or load them into a VARIANT column first.`)}
+      ${qa("What is the difference between PARSE_JSON and TRY_PARSE_JSON?", `PARSE_JSON raises an error on invalid JSON. TRY_PARSE_JSON returns NULL instead.`)}
+    `)}
+    ${qa("Q10. How do you mask sensitive data based on user roles?", `
+      ${note(`<b>Topic:</b> Dynamic Data Masking`)}
+      <h3 class="qh">1. Understand the problem</h3>
+      <p>Suppose a CUSTOMER table contains:</p><table><tr><th>Customer ID</th><th>Name</th><th>Email</th></tr><tr><td>101</td><td>Anita</td><td>anita@gmail.com</td></tr><tr><td>102</td><td>Rahul</td><td>rahul@gmail.com</td></tr></table><p>Your company has two types of users:</p><ul><li><b>PII_FULL_ACCESS:</b> authorized users who can see complete email addresses.</li><li><b>ANALYST_ROLE:</b> analysts who should see masked email addresses.</li></ul><p>How do you implement this? Solution: <b>Dynamic Data Masking</b>.</p>
+      <h3 class="qh">2. Understand the architecture</h3>
+      ${flow(["User queries EMAIL", "Masking policy|checks the role", "PII_FULL_ACCESS|sees the full value", "Other roles|see a masked value"], 1)}
+      <p>The masking policy evaluates the role context when a user queries the sensitive column.</p>
+      <h3 class="qh">3. Practical SQL</h3>
+      ${tabset({
+        "1. Create the policy": `<p>Create a masking policy:</p>` + code(`
+CREATE OR REPLACE MASKING POLICY EMAIL_MASK
+AS (VAL STRING)
+RETURNS STRING ->
+CASE
+    WHEN IS_ROLE_IN_SESSION('PII_FULL_ACCESS')
+        THEN VAL
+    ELSE REGEXP_REPLACE(
+        VAL,
+        '(^.).*(@.*$)',
+        '\\\\1****\\\\2'
+    )
+END;
+`) + note(`<b>Added note:</b> IS_ROLE_IN_SESSION also counts roles inherited through the role hierarchy, while CURRENT_ROLE() matches only the exact active role. Dynamic masking needs Enterprise edition or above.`),
+        "2. Apply it": `<p>Apply the policy:</p>` + code(`
+ALTER TABLE CUSTOMER
+MODIFY COLUMN EMAIL
+SET MASKING POLICY EMAIL_MASK;
+`),
+        "3. Query": `<p>Now query the table:</p>` + code(`
+SELECT
+    CUSTOMER_ID,
+    NAME,
+    EMAIL
+FROM CUSTOMER;
+`) + note(`The email value returned depends on the user's authorized role context.`),
+        "4. Test the roles": `<p>Added: test the policy with different roles:</p>` + code(`
+USE ROLE ANALYST_ROLE;
+SELECT CUSTOMER_ID, NAME, EMAIL FROM CUSTOMER;
+
+USE ROLE PII_FULL_ACCESS;
+SELECT CUSTOMER_ID, NAME, EMAIL FROM CUSTOMER;
+`),
+        "5. Check policies": `<p>Added: see where a policy is applied:</p>` + code(`
+SELECT *
+FROM TABLE(INFORMATION_SCHEMA.POLICY_REFERENCES(
+    POLICY_NAME => 'MY_DB.MY_SCHEMA.EMAIL_MASK'
+));
+`)
+      })}
+      <p><b>Added: what each role sees</b></p><table><tr><th>Role</th><th>EMAIL returned for Anita</th></tr><tr><td>PII_FULL_ACCESS</td><td>anita@gmail.com</td></tr><tr><td>ANALYST_ROLE</td><td>a****@gmail.com</td></tr></table>
+      <h3 class="qh">4. Interview-ready answer</h3>
+      <details class="q tip"><summary>💡 Click to reveal the answer you can say in the interview</summary>
+        <p>"I would implement Dynamic Data Masking on sensitive columns such as email and phone number. The masking policy checks the active role context and returns the original value only to authorized users; other users see masked values. I would combine this with RBAC and least-privilege access. Finally, I would test the policy using different roles."</p>
+      </details>
+      <h3 class="qh">Memory shortcut: R-M-V</h3>
+      <p>Click each letter.</p>
+      ${steps([
+        ["R · Role check", "The policy checks the role context."],
+        ["M · Mask sensitive data", "Unauthorized roles see masked values."],
+        ["V · Verify access", "Test the policy with different roles."]
+      ])}
+      ${note(`<b>Remember:</b> Masking controls what users see; RBAC controls what users can access.`)}
+      <h3 class="qh">5. Possible follow-up questions</h3>
+      <p>Click a question to check your answer. These short answers were added to your notes, so compare them with your own.</p>
+      ${qa("What is Dynamic Data Masking?", `A column-level policy that masks the column value at query time, depending on who runs the query.`)}
+      ${qa("Does masking change the actual stored data?", `No. The data stays unchanged in storage, and only the query result is masked.`)}
+      ${qa("What is the difference between masking and row access policies?", `A masking policy changes or hides column values. A row access policy decides which rows a user can see at all.`)}
+      ${qa("How does role hierarchy affect masking?", `IS_ROLE_IN_SESSION returns true for roles inherited through the active role's hierarchy. CURRENT_ROLE() matches only the exact active role.`)}
+      ${qa("What is the difference between masking and encryption?", `Encryption protects data at rest and in transit. Masking controls what authorized query users see. Masking does not replace encryption.`)}
+    `)}
     <!-- ADD NEW FULL-ANSWER QUESTIONS ABOVE THIS LINE (copy the whole qa( ... ) block of Q1) -->
 
     <h2 class="s">Snowflake basics</h2>
