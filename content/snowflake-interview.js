@@ -25,7 +25,7 @@ HUB.section("snowflake", {ic:"❓", name:"Interview Questions", pages:[
     <style>h3.qh{font:700 18px var(--serif);margin:26px 0 8px;padding-left:10px;border-left:4px solid var(--acc)}</style>
     <p>Click a question to see the full answer.</p>
 
-    <h2 class="s">Performance and troubleshooting</h2>
+   
     ${qa('Q1. A Snowflake query is running very slowly. How do you troubleshoot it?', `    ${note('<b>Very important interview question.</b> Learn it in order: problem, Query Profile, pruning, SQL, answer, follow-ups.')}
 
     <h3 class="qh">1. Understand the problem</h3>
